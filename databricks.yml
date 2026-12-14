@@ -1,0 +1,84 @@
+# Genie & AI Gateway Observability
+# Serverless Lakeflow pipeline (materialized views over system tables + Unity AI Gateway OTEL traces)
+# + daily refresh job (prod only) + AI/BI dashboard.
+#
+#   dev  : development mode, writes to <catalog>.dev_<user>_genie_obs_dev, NO trigger (run by hand)
+#   prod : production mode, writes to <catalog>.<schema> (default genie_obs), daily job trigger
+#
+# The workspace comes from your CLI profile (-p <profile>) or DATABRICKS_HOST.
+# >>> Set the variables marked REQUIRED below (or pass --var name=value). See README "What to change". <<<
+bundle:
+  name: genie-ai-gateway-observability
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: "REQUIRED - Unity Catalog catalog for the materialized views (you need USE CATALOG + CREATE SCHEMA)"
+  schema:
+    description: Schema for the prod materialized views (dev uses its own bundle-created schema)
+    default: genie_obs
+  spans_table:
+    description: "REQUIRED - 3-part name of the Unity AI Gateway OTEL spans table (Unity AI Gateway > tracing destination)"
+  space_names_table:
+    description: Genie space titles loaded by scripts/load_space_names.sh (shared by dev and prod)
+    default: ${var.catalog}.genie_obs.genie_space_names_source
+  warehouse_name:
+    description: Name of the SQL warehouse the dashboard runs on
+    default: Serverless Starter Warehouse
+  warehouse_id:
+    description: Resolved from warehouse_name
+    lookup:
+      warehouse: ${var.warehouse_name}
+  refresh_cron:
+    description: Quartz cron for the prod refresh job
+    default: "0 0 2 * * ?"          # 02:00 every day
+  refresh_timezone:
+    description: Time zone for refresh_cron
+    default: UTC
+
+targets:
+  dev:
+    mode: development
+    default: true
+    variables:
+      schema: ${resources.schemas.genie_obs_dev.name}   # dev mode prefixes it: dev_<user>_genie_obs_dev
+    resources:
+      schemas:
+        genie_obs_dev:
+          catalog_name: ${var.catalog}
+          name: genie_obs_dev
+          comment: Dev copy of the Genie & AI Gateway Observability materialized views (bundle-managed)
+
+  prod:
+    mode: production
+    workspace:
+      # Change to a shared folder (e.g. /Workspace/Shared/.bundle/...) if a team or a service principal deploys.
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/${bundle.target}
+    # The pipeline + job run as this identity; it needs SELECT on the system tables and the spans table.
+    # For production, prefer a service principal:   run_as: { service_principal_name: <application-id> }
+    run_as:
+      user_name: ${workspace.current_user.userName}
+    resources:
+      dashboards:
+        genie_ai_observability:
+          # prod dashboard lives in the deployer's home folder (stable URL; move/share as needed)
+          parent_path: /Workspace/Users/${workspace.current_user.userName}
+      jobs:
+        genie_obs_refresh:
+          name: Genie & AI Gateway Observability - daily refresh
+          description: Refreshes the materialized views behind the Genie & AI Gateway Observability dashboard.
+          schedule:
+            quartz_cron_expression: ${var.refresh_cron}
+            timezone_id: ${var.refresh_timezone}
+            pause_status: UNPAUSED
+          max_concurrent_runs: 1
+          tasks:
+            - task_key: refresh_materialized_views
+              pipeline_task:
+                pipeline_id: ${resources.pipelines.genie_obs.id}
+                full_refresh: false
+          email_notifications:
+            on_failure:
+              - ${workspace.current_user.userName}

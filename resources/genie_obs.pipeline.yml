@@ -1,0 +1,17 @@
+resources:
+  pipelines:
+    genie_obs:
+      name: genie-ai-gateway-observability
+      catalog: ${var.catalog}
+      schema: ${var.schema}
+      serverless: true
+      continuous: false            # triggered: by hand in dev, by the daily job in prod
+      channel: CURRENT
+      root_path: ../src
+      libraries:
+        - glob:
+            include: ../src/transformations/**
+      configuration:
+        # substituted into the SQL as ${spans_table} / ${space_names_table}
+        spans_table: ${var.spans_table}
+        space_names_table: ${var.space_names_table}

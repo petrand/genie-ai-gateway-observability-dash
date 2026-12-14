@@ -1,0 +1,9 @@
+resources:
+  dashboards:
+    genie_ai_observability:
+      display_name: Genie & AI Gateway Observability
+      file_path: ../src/dashboards/genie_ai_observability.lvdash.json
+      warehouse_id: ${var.warehouse_id}
+      # datasets use bare table names; these point them at the pipeline's catalog/schema for each target
+      dataset_catalog: ${var.catalog}
+      dataset_schema: ${var.schema}

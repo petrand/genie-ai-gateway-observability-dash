@@ -1,0 +1,4455 @@
+{
+ "datasets": [
+  {
+   "name": "ds_daily_kpi",
+   "displayName": "Daily Genie KPIs (30d)",
+   "queryLines": [
+    "WITH d AS (SELECT explode(sequence(date_sub(current_date(), 29), current_date())) AS day),\n",
+    "q AS (\n",
+    "  SELECT event_date AS day,\n",
+    "         sum(CASE WHEN product = 'GENIE_AGENTS' THEN questions END) AS agent_q,\n",
+    "         sum(CASE WHEN product = 'GENIE_ONE' THEN questions END) AS g1_q\n",
+    "  FROM genie_daily WHERE event_date >= date_sub(current_date(), 29) GROUP BY 1\n",
+    "),\n",
+    "s AS (\n",
+    "  SELECT query_date AS day, count(*) AS agent_sql\n",
+    "  FROM genie_queries\n",
+    "  WHERE product = 'GENIE_AGENTS' AND NOT is_probe AND query_date >= date_sub(current_date(), 29)\n",
+    "  GROUP BY 1\n",
+    "),\n",
+    "c AS (\n",
+    "  SELECT usage_date AS day, sum(list_cost_usd) AS cost\n",
+    "  FROM genie_usage_cost\n",
+    "  WHERE usage_date >= date_sub(current_date(), 29) AND surface IN ('GENIE_AGENTS', 'GENIE_ONE')\n",
+    "  GROUP BY 1\n",
+    ")\n",
+    "SELECT d.day,\n",
+    "       coalesce(q.agent_q, 0) AS agent_questions,\n",
+    "       coalesce(q.g1_q, 0) AS genie_one_questions,\n",
+    "       coalesce(s.agent_sql, 0) AS agent_sql_queries,\n",
+    "       coalesce(c.cost, 0) AS genie_cost_usd\n",
+    "FROM d LEFT JOIN q ON q.day = d.day LEFT JOIN s ON s.day = d.day LEFT JOIN c ON c.day = d.day\n",
+    "ORDER BY d.day\n"
+   ]
+  },
+  {
+   "name": "ds_agent_counts",
+   "displayName": "Genie Agent counts",
+   "queryLines": [
+    "SELECT\n",
+    "  count_if(status <> 'TRASHED') AS genie_agents,\n",
+    "  count_if(status = 'ACTIVE') AS active_agents_30d,\n",
+    "  count_if(coalesce(questions_30d, 0) > 0 OR coalesce(genie_list_cost_usd_30d, 0) > 0) AS used_agents_30d,\n",
+    "  count(DISTINCT workspace_id) AS workspaces_with_agents\n",
+    "FROM genie_agents\n"
+   ]
+  },
+  {
+   "name": "ds_daily_product",
+   "displayName": "Daily questions by product (90d)",
+   "queryLines": [
+    "SELECT event_date,\n",
+    "       CASE product WHEN 'GENIE_AGENTS' THEN 'Genie Agents' ELSE 'Genie One' END AS product,\n",
+    "       sum(questions) AS questions,\n",
+    "       sum(active_users) AS active_users\n",
+    "FROM genie_daily\n",
+    "WHERE event_date >= date_sub(current_date(), 89)\n",
+    "GROUP BY ALL\n",
+    "ORDER BY event_date\n"
+   ]
+  },
+  {
+   "name": "ds_top_workspaces",
+   "displayName": "Top workspaces (30d)",
+   "queryLines": [
+    "SELECT coalesce(workspace_name, workspace_id) AS workspace,\n",
+    "       coalesce(agent_questions_30d, 0) AS agent_questions_30d,\n",
+    "       coalesce(genie_one_questions_30d, 0) AS genie_one_questions_30d,\n",
+    "       coalesce(agent_questions_30d, 0) + coalesce(genie_one_questions_30d, 0) AS total_questions_30d,\n",
+    "       coalesce(active_agents_30d, 0) AS active_agents_30d,\n",
+    "       coalesce(agent_users_30d, 0) + coalesce(genie_one_users_30d, 0) AS users_30d,\n",
+    "       round(coalesce(genie_total_cost_usd_30d, 0), 2) AS genie_cost_usd_30d\n",
+    "FROM genie_workspace_summary\n",
+    "WHERE has_audit_detail\n",
+    "ORDER BY total_questions_30d DESC\n",
+    "LIMIT 15\n"
+   ]
+  },
+  {
+   "name": "ds_cost_surface",
+   "displayName": "Genie cost by surface (30d)",
+   "queryLines": [
+    "SELECT CASE surface WHEN 'GENIE_AGENTS' THEN 'Genie Agents' WHEN 'GENIE_ONE' THEN 'Genie One'\n",
+    "                    WHEN 'GENIE_CODE' THEN 'Genie Code' WHEN 'GENIE_CODE_CLI' THEN 'Genie Code CLI'\n",
+    "                    ELSE coalesce(surface, 'Other') END AS surface,\n",
+    "       usage_date,\n",
+    "       sum(list_cost_usd) AS cost_usd,\n",
+    "       sum(dbus) AS dbus\n",
+    "FROM genie_usage_cost\n",
+    "WHERE usage_date >= date_sub(current_date(), 29)\n",
+    "GROUP BY ALL\n"
+   ]
+  },
+  {
+   "name": "ds_agents",
+   "displayName": "Genie Agent scorecard",
+   "queryLines": [
+    "SELECT\n",
+    "  coalesce(l.space_name, n.space_name, concat('Agent ', right(a.space_id, 8))) AS agent,\n",
+    "  a.space_id,\n",
+    "  coalesce(a.workspace_name, a.workspace_id) AS workspace,\n",
+    "  a.status,\n",
+    "  coalesce(a.questions_30d, 0) AS questions_30d,\n",
+    "  coalesce(a.users_30d, 0) AS users_30d,\n",
+    "  coalesce(a.questions_total, 0) AS questions_total,\n",
+    "  coalesce(a.users_total, 0) AS users_total,\n",
+    "  coalesce(a.conversations_total, 0) AS conversations_total,\n",
+    "  coalesce(a.failed_questions, 0) AS failed_questions,\n",
+    "  round(coalesce(a.failed_questions, 0) / nullif(a.questions_total, 0), 4) AS failure_rate,\n",
+    "  coalesce(a.thumbs_up, 0) AS thumbs_up,\n",
+    "  coalesce(a.thumbs_down, 0) AS thumbs_down,\n",
+    "  a.positive_feedback_rate,\n",
+    "  coalesce(a.sql_statements, 0) AS sql_statements,\n",
+    "  coalesce(a.sql_failed, 0) AS sql_failed,\n",
+    "  round(a.sql_p50_ms / 1000, 2) AS sql_p50_s,\n",
+    "  round(a.sql_p95_ms / 1000, 2) AS sql_p95_s,\n",
+    "  round(coalesce(a.genie_list_cost_usd_30d, 0), 2) AS cost_usd_30d,\n",
+    "  a.created_by,\n",
+    "  a.created_at,\n",
+    "  a.last_question_at\n",
+    "FROM genie_agents a\n",
+    "LEFT JOIN genie_agent_names n ON n.workspace_id = a.workspace_id AND n.space_id = a.space_id\n",
+    "LEFT JOIN genie_space_names l ON l.space_id = a.space_id\n",
+    "WHERE a.status <> 'OUT_OF_REGION'\n",
+    "ORDER BY questions_30d DESC, questions_total DESC\n"
+   ]
+  },
+  {
+   "name": "ds_agent_daily",
+   "displayName": "Agent daily activity (90d)",
+   "queryLines": [
+    "SELECT d.event_date,\n",
+    "       coalesce(l.space_name, n.space_name, concat('Agent ', right(d.space_id, 8))) AS agent,\n",
+    "       coalesce(d.workspace_name, d.workspace_id) AS workspace,\n",
+    "       d.questions, d.failed_questions, d.active_users, d.thumbs_up, d.thumbs_down\n",
+    "FROM genie_daily d\n",
+    "LEFT JOIN genie_agent_names n ON n.workspace_id = d.workspace_id AND n.space_id = d.space_id\n",
+    "LEFT JOIN genie_space_names l ON l.space_id = d.space_id\n",
+    "WHERE d.product = 'GENIE_AGENTS' AND d.space_id IS NOT NULL\n",
+    "  AND d.event_date >= date_sub(current_date(), 89)\n"
+   ]
+  },
+  {
+   "name": "ds_agent_sql",
+   "displayName": "Agent SQL statements (90d)",
+   "queryLines": [
+    "SELECT q.start_time,\n",
+    "       coalesce(l.space_name, q.space_name, concat('Agent ', right(q.space_id, 8))) AS agent,\n",
+    "       coalesce(q.workspace_name, q.workspace_id) AS workspace,\n",
+    "       q.user_email,\n",
+    "       q.statement_text,\n",
+    "       q.execution_status,\n",
+    "       round(q.total_duration_ms / 1000, 2) AS duration_s,\n",
+    "       q.produced_rows,\n",
+    "       q.error_message,\n",
+    "       q.statement_id\n",
+    "FROM genie_queries q\n",
+    "LEFT JOIN genie_space_names l ON l.space_id = q.space_id\n",
+    "WHERE q.product = 'GENIE_AGENTS' AND NOT q.is_probe\n",
+    "  AND q.query_date >= date_sub(current_date(), 89)\n",
+    "ORDER BY q.start_time DESC\n"
+   ]
+  },
+  {
+   "name": "ds_agent_questions",
+   "displayName": "Agent questions (90d)",
+   "queryLines": [
+    "SELECT q.asked_at,\n",
+    "       coalesce(l.space_name, q.space_name, concat('Agent ', right(q.space_id, 8))) AS agent,\n",
+    "       coalesce(q.workspace_name, q.workspace_id) AS workspace,\n",
+    "       q.user_email,\n",
+    "       q.client,\n",
+    "       coalesce(q.conversation_type, 'NORMAL') AS conversation_type,\n",
+    "       CASE WHEN q.request_failed THEN 'FAILED' ELSE 'OK' END AS request_status,\n",
+    "       coalesce(q.sql_statements, 0) AS sql_statements,\n",
+    "       round(q.seconds_to_last_sql, 1) AS seconds_to_answer,\n",
+    "       q.final_sql,\n",
+    "       q.conversation_id,\n",
+    "       q.message_id\n",
+    "FROM genie_questions q\n",
+    "LEFT JOIN genie_space_names l ON l.space_id = q.space_id\n",
+    "WHERE q.product = 'GENIE_AGENTS' AND q.event_date >= date_sub(current_date(), 89)\n",
+    "ORDER BY q.asked_at DESC\n"
+   ]
+  },
+  {
+   "name": "ds_otel_questions",
+   "displayName": "OTEL questions (all surfaces)",
+   "queryLines": [
+    "SELECT q.time, q.date,\n",
+    "       CASE q.surface WHEN 'Unity Gateway' THEN coalesce(g.type, 'AI models') WHEN 'Claude Code' THEN 'Coding agents'\n",
+    "                      WHEN 'Genie Agent' THEN 'Genie Agents' ELSE q.surface END AS type,\n",
+    "       q.surface, q.channel, q.target, q.api_type, q.user_email, q.question, q.question_chars,\n",
+    "       q.conversation_id, q.input_tokens, q.output_tokens, round(q.latency_ms / 1000, 2) AS latency_s,\n",
+    "       round(g.est_cost_usd, 6) AS est_cost_usd,\n",
+    "       q.outcome, CASE WHEN q.outcome = 'ERROR' THEN 1 ELSE 0 END AS is_error, q.http_status, q.trace_id\n",
+    "FROM otel_questions q\n",
+    "LEFT JOIN gateway_request_cost g ON g.request_id = q.request_id\n",
+    "ORDER BY q.time DESC\n"
+   ]
+  },
+  {
+   "name": "ds_question_sql",
+   "displayName": "Questions paired with SQL",
+   "queryLines": [
+    "SELECT asked_at, date,\n",
+    "       CASE WHEN sql_source LIKE 'Genie Agent%' OR surface = 'Genie Agent' THEN 'Genie Agents' ELSE 'Genie One' END AS type,\n",
+    "       surface, user_email, question,\n",
+    "       CASE WHEN sql_count = 0 THEN '-' ELSE concat(sql_seq, ' of ', sql_count) END AS sql_step,\n",
+    "       coalesce(sql_text, '(no SQL - answered without a query)') AS sql_text,\n",
+    "       sql_source, routed_agent, routed_question, sql_status, sql_duration_s, sql_rows,\n",
+    "       seconds_after_question, question_outcome, conversation_id, trace_id\n",
+    "FROM otel_question_sql\n",
+    "ORDER BY asked_at DESC, sql_seq\n"
+   ]
+  },
+  {
+   "name": "ds_otel_tools",
+   "displayName": "OTEL tool calls (SQL, MCP, tools)",
+   "queryLines": [
+    "SELECT time, date,\n",
+    "       CASE WHEN tool_category = 'MCP tool' OR surface = 'Unity Gateway MCP' THEN 'MCP tools'\n",
+    "            WHEN tool_category = 'Genie Agent' THEN 'Genie Agents'\n",
+    "            WHEN surface = 'Claude Code' THEN 'Coding agents'\n",
+    "            ELSE surface END AS type,\n",
+    "       surface, tool_category, tool_name, mcp_server, user_email, sql_text, arguments,\n",
+    "       conversation_id, round(duration_ms / 1000, 2) AS duration_s, outcome,\n",
+    "       CASE WHEN tool_category = 'MCP tool' THEN 1 ELSE 0 END AS is_mcp,\n",
+    "       CASE WHEN tool_category = 'SQL query' THEN 1 ELSE 0 END AS is_sql,\n",
+    "       trace_id\n",
+    "FROM otel_tool_calls\n",
+    "ORDER BY time DESC\n"
+   ]
+  },
+  {
+   "name": "ds_type_daily",
+   "displayName": "Daily totals by type (gateway, Genie)",
+   "queryLines": [
+    "WITH ws AS (SELECT DISTINCT workspace_id FROM gateway_request_cost\n",
+    "            UNION SELECT DISTINCT workspace_id FROM otel_questions),\n",
+    "gw AS (\n",
+    "  SELECT date, type, count(*) AS requests, count(DISTINCT requester) AS users,\n",
+    "         sum(coalesce(input_tokens, 0)) AS input_tokens, sum(coalesce(output_tokens, 0)) AS output_tokens,\n",
+    "         sum(coalesce(est_cost_usd, 0)) AS cost_usd, count_if(status_code >= 400) AS errors\n",
+    "  FROM gateway_request_cost GROUP BY ALL\n",
+    "),\n",
+    "gq AS (\n",
+    "  SELECT event_date AS date, CASE product WHEN 'GENIE_ONE' THEN 'Genie One' ELSE 'Genie Agents' END AS type,\n",
+    "         count(*) AS requests, count(DISTINCT user_email) AS users, count_if(is_error) AS errors\n",
+    "  FROM genie_events\n",
+    "  WHERE event_category = 'question' AND workspace_id IN (SELECT workspace_id FROM ws)\n",
+    "    AND event_date >= date_sub(current_date(), 89)\n",
+    "  GROUP BY ALL\n",
+    "  UNION ALL\n",
+    "  SELECT date, 'Genie Code', count(*), count(DISTINCT user_email), count_if(outcome = 'ERROR')\n",
+    "  FROM otel_questions WHERE surface = 'Genie Code' GROUP BY ALL\n",
+    "),\n",
+    "gc AS (\n",
+    "  SELECT usage_date AS date,\n",
+    "         CASE WHEN surface = 'GENIE_ONE' THEN 'Genie One' WHEN surface LIKE 'GENIE_CODE%' THEN 'Genie Code'\n",
+    "              WHEN surface = 'GENIE_AGENTS' THEN 'Genie Agents' END AS type,\n",
+    "         sum(coalesce(list_cost_usd, 0)) AS cost_usd\n",
+    "  FROM genie_usage_cost\n",
+    "  WHERE workspace_id IN (SELECT workspace_id FROM ws) AND usage_date >= date_sub(current_date(), 89)\n",
+    "  GROUP BY ALL\n",
+    ")\n",
+    "SELECT date, type, requests, users, input_tokens, output_tokens, input_tokens + output_tokens AS total_tokens,\n",
+    "       cost_usd, errors\n",
+    "FROM gw\n",
+    "UNION ALL\n",
+    "SELECT coalesce(gq.date, gc.date), coalesce(gq.type, gc.type), coalesce(gq.requests, 0), gq.users,\n",
+    "       CAST(NULL AS BIGINT), CAST(NULL AS BIGINT), CAST(NULL AS BIGINT), coalesce(gc.cost_usd, 0), coalesce(gq.errors, 0)\n",
+    "FROM gq FULL OUTER JOIN gc ON gq.date = gc.date AND gq.type = gc.type\n",
+    "WHERE coalesce(gq.type, gc.type) IS NOT NULL\n"
+   ]
+  },
+  {
+   "name": "ds_agent_ratings",
+   "displayName": "Genie Agent ratings",
+   "queryLines": [
+    "SELECT r.rated_at,\n",
+    "       coalesce(l.space_name, n.space_name, concat('Agent ', right(r.space_id, 8))) AS agent,\n",
+    "       coalesce(r.workspace_name, r.workspace_id) AS workspace,\n",
+    "       CASE r.rating WHEN 'UP' THEN 'Positive' ELSE 'Negative' END AS rating,\n",
+    "       CASE WHEN r.rating = 'UP' THEN 1 ELSE 0 END AS is_positive,\n",
+    "       CASE WHEN r.rating = 'DOWN' THEN 1 ELSE 0 END AS is_negative,\n",
+    "       r.rated_by, q.user_email AS asked_by, q.asked_at, q.final_sql, q.sql_statements,\n",
+    "       r.rating_events, r.conversation_id, r.message_id, r.space_id\n",
+    "FROM genie_agent_ratings r\n",
+    "LEFT JOIN genie_agent_names n ON n.workspace_id = r.workspace_id AND n.space_id = r.space_id\n",
+    "LEFT JOIN genie_space_names l ON l.space_id = r.space_id\n",
+    "LEFT JOIN genie_questions q ON q.workspace_id = r.workspace_id AND q.message_id = r.message_id\n",
+    "ORDER BY r.rated_at DESC\n"
+   ]
+  }
+ ],
+ "pages": [
+  {
+   "name": "overview",
+   "displayName": "Account Overview",
+   "pageType": "PAGE_TYPE_CANVAS",
+   "layoutVersion": "GRID_V1",
+   "layout": [
+    {
+     "widget": {
+      "name": "text-1",
+      "multilineTextboxSpec": {
+       "lines": [
+        "# Genie & AI Gateway Observability\n",
+        "\n",
+        "Account-level Genie Agents + Genie One activity from system tables, plus every question and tool call captured in Unity Gateway OTEL traces."
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 0,
+      "width": 12,
+      "height": 2
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-2",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_daily_kpi",
+         "fields": [
+          {
+           "name": "sum(agent_questions)",
+           "expression": "SUM(`agent_questions`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(agent_questions)",
+         "displayName": "Genie Agent questions (30d)",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Genie Agent questions (30d)"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 2,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-3",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_counts",
+         "fields": [
+          {
+           "name": "sum(genie_agents)",
+           "expression": "SUM(`genie_agents`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(genie_agents)",
+         "displayName": "Genie Agents (account)",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Genie Agents (account)"
+       }
+      }
+     },
+     "position": {
+      "x": 3,
+      "y": 2,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-4",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_daily_kpi",
+         "fields": [
+          {
+           "name": "sum(genie_one_questions)",
+           "expression": "SUM(`genie_one_questions`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(genie_one_questions)",
+         "displayName": "Genie One questions (30d)",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Genie One questions (30d)"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 2,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-5",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_daily_kpi",
+         "fields": [
+          {
+           "name": "sum(agent_sql_queries)",
+           "expression": "SUM(`agent_sql_queries`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(agent_sql_queries)",
+         "displayName": "Genie Agent SQL queries (30d)",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Genie Agent SQL queries (30d)"
+       }
+      }
+     },
+     "position": {
+      "x": 9,
+      "y": 2,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-6",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_counts",
+         "fields": [
+          {
+           "name": "sum(active_agents_30d)",
+           "expression": "SUM(`active_agents_30d`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(active_agents_30d)",
+         "displayName": "Active agents (30d)",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Active agents (30d)"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 5,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-7",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_counts",
+         "fields": [
+          {
+           "name": "sum(used_agents_30d)",
+           "expression": "SUM(`used_agents_30d`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(used_agents_30d)",
+         "displayName": "Agents used or billed (30d)",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Agents used or billed (30d)"
+       }
+      }
+     },
+     "position": {
+      "x": 3,
+      "y": 5,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-8",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_counts",
+         "fields": [
+          {
+           "name": "sum(workspaces_with_agents)",
+           "expression": "SUM(`workspaces_with_agents`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(workspaces_with_agents)",
+         "displayName": "Workspaces with agents",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Workspaces with agents"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 5,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-9",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_daily_kpi",
+         "fields": [
+          {
+           "name": "sum(genie_cost_usd)",
+           "expression": "SUM(`genie_cost_usd`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(genie_cost_usd)",
+         "displayName": "Genie Agents + Genie One cost (30d, list)",
+         "format": {
+          "type": "number-currency",
+          "currencyCode": "USD",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 2
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Genie Agents + Genie One cost (30d, list)"
+       }
+      }
+     },
+     "position": {
+      "x": 9,
+      "y": 5,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "text-10",
+      "multilineTextboxSpec": {
+       "lines": [
+        "## Trends\n"
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 8,
+      "width": 12,
+      "height": 1
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-11",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_daily_product",
+         "fields": [
+          {
+           "name": "daily(event_date)",
+           "expression": "DATE_TRUNC(\"DAY\", `event_date`)"
+          },
+          {
+           "name": "sum(questions)",
+           "expression": "SUM(`questions`)"
+          },
+          {
+           "name": "product",
+           "expression": "`product`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "daily(event_date)",
+         "scale": {
+          "type": "temporal"
+         }
+        },
+        "y": {
+         "fieldName": "sum(questions)",
+         "scale": {
+          "type": "quantitative"
+         }
+        },
+        "color": {
+         "fieldName": "product",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Daily questions by product (90d)"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 9,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-12",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_cost_surface",
+         "fields": [
+          {
+           "name": "daily(usage_date)",
+           "expression": "DATE_TRUNC(\"DAY\", `usage_date`)"
+          },
+          {
+           "name": "sum(cost_usd)",
+           "expression": "SUM(`cost_usd`)"
+          },
+          {
+           "name": "surface",
+           "expression": "`surface`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "daily(usage_date)",
+         "scale": {
+          "type": "temporal"
+         }
+        },
+        "y": {
+         "fieldName": "sum(cost_usd)",
+         "scale": {
+          "type": "quantitative"
+         }
+        },
+        "color": {
+         "fieldName": "surface",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Genie cost by surface (30d, list price)"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 9,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-13",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_top_workspaces",
+         "fields": [
+          {
+           "name": "workspace",
+           "expression": "`workspace`"
+          },
+          {
+           "name": "sum(total_questions_30d)",
+           "expression": "SUM(`total_questions_30d`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "sum(total_questions_30d)",
+         "scale": {
+          "type": "quantitative"
+         }
+        },
+        "y": {
+         "fieldName": "workspace",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Top workspaces by questions (30d)"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 15,
+      "width": 12,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "table-14",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_top_workspaces",
+         "fields": [
+          {
+           "name": "workspace",
+           "expression": "`workspace`"
+          },
+          {
+           "name": "agent_questions_30d",
+           "expression": "`agent_questions_30d`"
+          },
+          {
+           "name": "genie_one_questions_30d",
+           "expression": "`genie_one_questions_30d`"
+          },
+          {
+           "name": "active_agents_30d",
+           "expression": "`active_agents_30d`"
+          },
+          {
+           "name": "users_30d",
+           "expression": "`users_30d`"
+          },
+          {
+           "name": "genie_cost_usd_30d",
+           "expression": "`genie_cost_usd_30d`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "workspace",
+          "displayName": "Workspace"
+         },
+         {
+          "fieldName": "agent_questions_30d",
+          "displayName": "Agent questions"
+         },
+         {
+          "fieldName": "genie_one_questions_30d",
+          "displayName": "Genie One questions"
+         },
+         {
+          "fieldName": "active_agents_30d",
+          "displayName": "Active agents"
+         },
+         {
+          "fieldName": "users_30d",
+          "displayName": "Users"
+         },
+         {
+          "fieldName": "genie_cost_usd_30d",
+          "displayName": "Genie cost (USD)",
+          "format": {
+           "type": "number-currency",
+           "currencyCode": "USD",
+           "abbreviation": "compact",
+           "decimalPlaces": {
+            "type": "max",
+            "places": 2
+           }
+          }
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Workspace summary (30d)"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 21,
+      "width": 12,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "text-15",
+      "multilineTextboxSpec": {
+       "lines": [
+        "---\n",
+        "\n",
+        "**Coverage:** agent counts and cost come from `system.billing.usage` (every workspace, every region). Questions, users and SQL come from `system.access.audit` / `system.query.history`, which only cover workspaces in this metastore's region. Question text is not in system tables; see the *Questions & Traces (AI Gateway Traces)* tab."
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 27,
+      "width": 12,
+      "height": 2
+     }
+    }
+   ]
+  },
+  {
+   "name": "agent-performance",
+   "displayName": "Agent Performance (Genie Agents)",
+   "pageType": "PAGE_TYPE_CANVAS",
+   "layoutVersion": "GRID_V1",
+   "layout": [
+    {
+     "widget": {
+      "name": "text-16",
+      "multilineTextboxSpec": {
+       "lines": [
+        "# Agent Performance (Genie Agents)\n",
+        "\n",
+        "Usage, quality, latency and cost for every Genie Agent (formerly Genie Space), from system tables (`system.access.audit`, `system.query.history`, `system.billing.usage`) across the workspaces in this region. **Genie Agent questions are not logged as text in system tables:** you see *that* a question was asked (when, by whom, which agent, feedback) and the **SQL queries** Genie ran to answer it, but not the question or the written answer. For question text, use the *Questions & Traces (AI Gateway Traces)* tab.\n",
+        "\n",
+        "Pick a workspace and/or agent to drill down; every widget on this page follows the filters."
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 0,
+      "width": 12,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "filter-17",
+      "queries": [
+       {
+        "name": "filter-17_ds_agents",
+        "query": {
+         "datasetName": "ds_agents",
+         "fields": [
+          {
+           "name": "workspace",
+           "expression": "`workspace`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-17_ds_agent_daily",
+        "query": {
+         "datasetName": "ds_agent_daily",
+         "fields": [
+          {
+           "name": "workspace",
+           "expression": "`workspace`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-17_ds_agent_sql",
+        "query": {
+         "datasetName": "ds_agent_sql",
+         "fields": [
+          {
+           "name": "workspace",
+           "expression": "`workspace`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-17_ds_agent_questions",
+        "query": {
+         "datasetName": "ds_agent_questions",
+         "fields": [
+          {
+           "name": "workspace",
+           "expression": "`workspace`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-17_ds_agent_ratings",
+        "query": {
+         "datasetName": "ds_agent_ratings",
+         "fields": [
+          {
+           "name": "workspace",
+           "expression": "`workspace`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "filter-multi-select",
+       "encodings": {
+        "fields": [
+         {
+          "fieldName": "workspace",
+          "displayName": "Workspace",
+          "queryName": "filter-17_ds_agents"
+         },
+         {
+          "fieldName": "workspace",
+          "displayName": "Workspace",
+          "queryName": "filter-17_ds_agent_daily"
+         },
+         {
+          "fieldName": "workspace",
+          "displayName": "Workspace",
+          "queryName": "filter-17_ds_agent_sql"
+         },
+         {
+          "fieldName": "workspace",
+          "displayName": "Workspace",
+          "queryName": "filter-17_ds_agent_questions"
+         },
+         {
+          "fieldName": "workspace",
+          "displayName": "Workspace",
+          "queryName": "filter-17_ds_agent_ratings"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Workspace"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 3,
+      "width": 6,
+      "height": 1
+     }
+    },
+    {
+     "widget": {
+      "name": "filter-18",
+      "queries": [
+       {
+        "name": "filter-18_ds_agents",
+        "query": {
+         "datasetName": "ds_agents",
+         "fields": [
+          {
+           "name": "agent",
+           "expression": "`agent`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-18_ds_agent_daily",
+        "query": {
+         "datasetName": "ds_agent_daily",
+         "fields": [
+          {
+           "name": "agent",
+           "expression": "`agent`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-18_ds_agent_sql",
+        "query": {
+         "datasetName": "ds_agent_sql",
+         "fields": [
+          {
+           "name": "agent",
+           "expression": "`agent`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-18_ds_agent_questions",
+        "query": {
+         "datasetName": "ds_agent_questions",
+         "fields": [
+          {
+           "name": "agent",
+           "expression": "`agent`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-18_ds_agent_ratings",
+        "query": {
+         "datasetName": "ds_agent_ratings",
+         "fields": [
+          {
+           "name": "agent",
+           "expression": "`agent`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "filter-multi-select",
+       "encodings": {
+        "fields": [
+         {
+          "fieldName": "agent",
+          "displayName": "Genie Agent",
+          "queryName": "filter-18_ds_agents"
+         },
+         {
+          "fieldName": "agent",
+          "displayName": "Genie Agent",
+          "queryName": "filter-18_ds_agent_daily"
+         },
+         {
+          "fieldName": "agent",
+          "displayName": "Genie Agent",
+          "queryName": "filter-18_ds_agent_sql"
+         },
+         {
+          "fieldName": "agent",
+          "displayName": "Genie Agent",
+          "queryName": "filter-18_ds_agent_questions"
+         },
+         {
+          "fieldName": "agent",
+          "displayName": "Genie Agent",
+          "queryName": "filter-18_ds_agent_ratings"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Genie Agent"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 3,
+      "width": 6,
+      "height": 1
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-19",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agents",
+         "fields": [
+          {
+           "name": "count(space_id)",
+           "expression": "COUNT(`space_id`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "count(space_id)",
+         "displayName": "Agents",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Agents"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 4,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-20",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agents",
+         "fields": [
+          {
+           "name": "sum(questions_30d)",
+           "expression": "SUM(`questions_30d`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(questions_30d)",
+         "displayName": "Questions (30d)",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Questions (30d)"
+       }
+      }
+     },
+     "position": {
+      "x": 3,
+      "y": 4,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-21",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agents",
+         "fields": [
+          {
+           "name": "sum(failed_questions)",
+           "expression": "SUM(`failed_questions`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(failed_questions)",
+         "displayName": "Failed questions (all time)",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Failed questions (all time)"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 4,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-22",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agents",
+         "fields": [
+          {
+           "name": "sum(cost_usd_30d)",
+           "expression": "SUM(`cost_usd_30d`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(cost_usd_30d)",
+         "displayName": "Agent cost (30d, list)",
+         "format": {
+          "type": "number-currency",
+          "currencyCode": "USD",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 2
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Agent cost (30d, list)"
+       }
+      }
+     },
+     "position": {
+      "x": 9,
+      "y": 4,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "table-23",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agents",
+         "fields": [
+          {
+           "name": "agent",
+           "expression": "`agent`"
+          },
+          {
+           "name": "workspace",
+           "expression": "`workspace`"
+          },
+          {
+           "name": "status",
+           "expression": "`status`"
+          },
+          {
+           "name": "questions_30d",
+           "expression": "`questions_30d`"
+          },
+          {
+           "name": "users_30d",
+           "expression": "`users_30d`"
+          },
+          {
+           "name": "questions_total",
+           "expression": "`questions_total`"
+          },
+          {
+           "name": "conversations_total",
+           "expression": "`conversations_total`"
+          },
+          {
+           "name": "failure_rate",
+           "expression": "`failure_rate`"
+          },
+          {
+           "name": "thumbs_up",
+           "expression": "`thumbs_up`"
+          },
+          {
+           "name": "thumbs_down",
+           "expression": "`thumbs_down`"
+          },
+          {
+           "name": "positive_feedback_rate",
+           "expression": "`positive_feedback_rate`"
+          },
+          {
+           "name": "sql_statements",
+           "expression": "`sql_statements`"
+          },
+          {
+           "name": "sql_failed",
+           "expression": "`sql_failed`"
+          },
+          {
+           "name": "sql_p50_s",
+           "expression": "`sql_p50_s`"
+          },
+          {
+           "name": "sql_p95_s",
+           "expression": "`sql_p95_s`"
+          },
+          {
+           "name": "cost_usd_30d",
+           "expression": "`cost_usd_30d`"
+          },
+          {
+           "name": "last_question_at",
+           "expression": "`last_question_at`"
+          },
+          {
+           "name": "created_by",
+           "expression": "`created_by`"
+          },
+          {
+           "name": "space_id",
+           "expression": "`space_id`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "agent",
+          "displayName": "Agent"
+         },
+         {
+          "fieldName": "workspace",
+          "displayName": "Workspace"
+         },
+         {
+          "fieldName": "status",
+          "displayName": "Status"
+         },
+         {
+          "fieldName": "questions_30d",
+          "displayName": "Questions 30d"
+         },
+         {
+          "fieldName": "users_30d",
+          "displayName": "Users 30d"
+         },
+         {
+          "fieldName": "questions_total",
+          "displayName": "Questions total"
+         },
+         {
+          "fieldName": "conversations_total",
+          "displayName": "Conversations"
+         },
+         {
+          "fieldName": "failure_rate",
+          "displayName": "Failure rate",
+          "format": {
+           "type": "number-percent",
+           "decimalPlaces": {
+            "type": "max",
+            "places": 1
+           }
+          }
+         },
+         {
+          "fieldName": "thumbs_up",
+          "displayName": "\ud83d\udc4d"
+         },
+         {
+          "fieldName": "thumbs_down",
+          "displayName": "\ud83d\udc4e"
+         },
+         {
+          "fieldName": "positive_feedback_rate",
+          "displayName": "Positive %",
+          "format": {
+           "type": "number-percent",
+           "decimalPlaces": {
+            "type": "max",
+            "places": 1
+           }
+          }
+         },
+         {
+          "fieldName": "sql_statements",
+          "displayName": "SQL statements"
+         },
+         {
+          "fieldName": "sql_failed",
+          "displayName": "SQL failed"
+         },
+         {
+          "fieldName": "sql_p50_s",
+          "displayName": "SQL p50 (s)"
+         },
+         {
+          "fieldName": "sql_p95_s",
+          "displayName": "SQL p95 (s)"
+         },
+         {
+          "fieldName": "cost_usd_30d",
+          "displayName": "Cost 30d",
+          "format": {
+           "type": "number-currency",
+           "currencyCode": "USD",
+           "abbreviation": "compact",
+           "decimalPlaces": {
+            "type": "max",
+            "places": 2
+           }
+          }
+         },
+         {
+          "fieldName": "last_question_at",
+          "displayName": "Last question"
+         },
+         {
+          "fieldName": "created_by",
+          "displayName": "Created by"
+         },
+         {
+          "fieldName": "space_id",
+          "displayName": "Space ID"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Agent scorecard"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 7,
+      "width": 12,
+      "height": 8
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-24",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_daily",
+         "fields": [
+          {
+           "name": "daily(event_date)",
+           "expression": "DATE_TRUNC(\"DAY\", `event_date`)"
+          },
+          {
+           "name": "sum(questions)",
+           "expression": "SUM(`questions`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "daily(event_date)",
+         "scale": {
+          "type": "temporal"
+         }
+        },
+        "y": {
+         "fieldName": "sum(questions)",
+         "scale": {
+          "type": "quantitative"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Daily questions (90d)"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 15,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-25",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agents",
+         "fields": [
+          {
+           "name": "agent",
+           "expression": "`agent`"
+          },
+          {
+           "name": "sum(questions_30d)",
+           "expression": "SUM(`questions_30d`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "sum(questions_30d)",
+         "scale": {
+          "type": "quantitative"
+         }
+        },
+        "y": {
+         "fieldName": "agent",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Top agents by questions (30d)"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 15,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "line-26",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_daily",
+         "fields": [
+          {
+           "name": "daily(event_date)",
+           "expression": "DATE_TRUNC(\"DAY\", `event_date`)"
+          },
+          {
+           "name": "sum(active_users)",
+           "expression": "SUM(`active_users`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "line",
+       "encodings": {
+        "x": {
+         "fieldName": "daily(event_date)",
+         "scale": {
+          "type": "temporal"
+         }
+        },
+        "y": {
+         "fieldName": "sum(active_users)",
+         "scale": {
+          "type": "quantitative"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Daily active users (90d)"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 21,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-27",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agents",
+         "fields": [
+          {
+           "name": "agent",
+           "expression": "`agent`"
+          },
+          {
+           "name": "max(sql_p95_s)",
+           "expression": "MAX(`sql_p95_s`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "max(sql_p95_s)",
+         "scale": {
+          "type": "quantitative"
+         }
+        },
+        "y": {
+         "fieldName": "agent",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "SQL p95 latency by agent (s)"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 21,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "text-28",
+      "multilineTextboxSpec": {
+       "lines": [
+        "## Ratings\n",
+        "\n",
+        "Latest \ud83d\udc4d/\ud83d\udc4e per rated answer (a re-rating replaces the earlier one), with the SQL behind the rated answer. Free-text feedback comments are not logged in system tables."
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 27,
+      "width": 12,
+      "height": 2
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-29",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_ratings",
+         "fields": [
+          {
+           "name": "sum(is_positive)",
+           "expression": "SUM(`is_positive`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(is_positive)",
+         "displayName": "\ud83d\udc4d Positive ratings",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "\ud83d\udc4d Positive ratings"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 29,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-30",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_ratings",
+         "fields": [
+          {
+           "name": "sum(is_negative)",
+           "expression": "SUM(`is_negative`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(is_negative)",
+         "displayName": "\ud83d\udc4e Negative ratings",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "\ud83d\udc4e Negative ratings"
+       }
+      }
+     },
+     "position": {
+      "x": 3,
+      "y": 29,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-31",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_ratings",
+         "fields": [
+          {
+           "name": "avg(is_positive)",
+           "expression": "AVG(`is_positive`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "avg(is_positive)",
+         "displayName": "Positive rate",
+         "format": {
+          "type": "number-percent",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Positive rate"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 29,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-32",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_ratings",
+         "fields": [
+          {
+           "name": "count(message_id)",
+           "expression": "COUNT(`message_id`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "count(message_id)",
+         "displayName": "Rated answers",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Rated answers"
+       }
+      }
+     },
+     "position": {
+      "x": 9,
+      "y": 29,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-33",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_ratings",
+         "fields": [
+          {
+           "name": "agent",
+           "expression": "`agent`"
+          },
+          {
+           "name": "count(message_id)",
+           "expression": "COUNT(`message_id`)"
+          },
+          {
+           "name": "rating",
+           "expression": "`rating`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "count(message_id)",
+         "scale": {
+          "type": "quantitative"
+         }
+        },
+        "y": {
+         "fieldName": "agent",
+         "scale": {
+          "type": "categorical"
+         }
+        },
+        "color": {
+         "fieldName": "rating",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Ratings by agent"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 32,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-34",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_ratings",
+         "fields": [
+          {
+           "name": "daily(rated_at)",
+           "expression": "DATE_TRUNC(\"DAY\", `rated_at`)"
+          },
+          {
+           "name": "count(message_id)",
+           "expression": "COUNT(`message_id`)"
+          },
+          {
+           "name": "rating",
+           "expression": "`rating`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "daily(rated_at)",
+         "scale": {
+          "type": "temporal"
+         }
+        },
+        "y": {
+         "fieldName": "count(message_id)",
+         "scale": {
+          "type": "quantitative"
+         }
+        },
+        "color": {
+         "fieldName": "rating",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Ratings over time"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 32,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "table-35",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_ratings",
+         "fields": [
+          {
+           "name": "rated_at",
+           "expression": "`rated_at`"
+          },
+          {
+           "name": "agent",
+           "expression": "`agent`"
+          },
+          {
+           "name": "rating",
+           "expression": "`rating`"
+          },
+          {
+           "name": "rated_by",
+           "expression": "`rated_by`"
+          },
+          {
+           "name": "asked_by",
+           "expression": "`asked_by`"
+          },
+          {
+           "name": "asked_at",
+           "expression": "`asked_at`"
+          },
+          {
+           "name": "sql_statements",
+           "expression": "`sql_statements`"
+          },
+          {
+           "name": "final_sql",
+           "expression": "`final_sql`"
+          },
+          {
+           "name": "rating_events",
+           "expression": "`rating_events`"
+          },
+          {
+           "name": "workspace",
+           "expression": "`workspace`"
+          },
+          {
+           "name": "conversation_id",
+           "expression": "`conversation_id`"
+          },
+          {
+           "name": "message_id",
+           "expression": "`message_id`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "rated_at",
+          "displayName": "Rated at"
+         },
+         {
+          "fieldName": "agent",
+          "displayName": "Agent"
+         },
+         {
+          "fieldName": "rating",
+          "displayName": "Rating"
+         },
+         {
+          "fieldName": "rated_by",
+          "displayName": "Rated by"
+         },
+         {
+          "fieldName": "asked_by",
+          "displayName": "Asked by"
+         },
+         {
+          "fieldName": "asked_at",
+          "displayName": "Asked at"
+         },
+         {
+          "fieldName": "sql_statements",
+          "displayName": "SQL stmts"
+         },
+         {
+          "fieldName": "final_sql",
+          "displayName": "SQL behind the answer"
+         },
+         {
+          "fieldName": "rating_events",
+          "displayName": "Rating changes"
+         },
+         {
+          "fieldName": "workspace",
+          "displayName": "Workspace"
+         },
+         {
+          "fieldName": "conversation_id",
+          "displayName": "Conversation"
+         },
+         {
+          "fieldName": "message_id",
+          "displayName": "Message"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Rated answers"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 38,
+      "width": 12,
+      "height": 7
+     }
+    },
+    {
+     "widget": {
+      "name": "text-36",
+      "multilineTextboxSpec": {
+       "lines": [
+        "## Drill-down\n"
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 45,
+      "width": 12,
+      "height": 1
+     }
+    },
+    {
+     "widget": {
+      "name": "table-37",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_questions",
+         "fields": [
+          {
+           "name": "asked_at",
+           "expression": "`asked_at`"
+          },
+          {
+           "name": "agent",
+           "expression": "`agent`"
+          },
+          {
+           "name": "user_email",
+           "expression": "`user_email`"
+          },
+          {
+           "name": "client",
+           "expression": "`client`"
+          },
+          {
+           "name": "conversation_type",
+           "expression": "`conversation_type`"
+          },
+          {
+           "name": "request_status",
+           "expression": "`request_status`"
+          },
+          {
+           "name": "sql_statements",
+           "expression": "`sql_statements`"
+          },
+          {
+           "name": "seconds_to_answer",
+           "expression": "`seconds_to_answer`"
+          },
+          {
+           "name": "final_sql",
+           "expression": "`final_sql`"
+          },
+          {
+           "name": "conversation_id",
+           "expression": "`conversation_id`"
+          },
+          {
+           "name": "workspace",
+           "expression": "`workspace`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "asked_at",
+          "displayName": "Asked at"
+         },
+         {
+          "fieldName": "agent",
+          "displayName": "Agent"
+         },
+         {
+          "fieldName": "user_email",
+          "displayName": "User"
+         },
+         {
+          "fieldName": "client",
+          "displayName": "Client"
+         },
+         {
+          "fieldName": "conversation_type",
+          "displayName": "Mode"
+         },
+         {
+          "fieldName": "request_status",
+          "displayName": "Status"
+         },
+         {
+          "fieldName": "sql_statements",
+          "displayName": "SQL stmts"
+         },
+         {
+          "fieldName": "seconds_to_answer",
+          "displayName": "Secs to last SQL"
+         },
+         {
+          "fieldName": "final_sql",
+          "displayName": "Final SQL"
+         },
+         {
+          "fieldName": "conversation_id",
+          "displayName": "Conversation"
+         },
+         {
+          "fieldName": "workspace",
+          "displayName": "Workspace"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Questions asked (90d) with the SQL Genie ran",
+        "showDescription": true,
+        "description": "Question text is not in system tables; SQL is attributed by same user + agent within 15 min."
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 46,
+      "width": 12,
+      "height": 8
+     }
+    },
+    {
+     "widget": {
+      "name": "table-38",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_sql",
+         "fields": [
+          {
+           "name": "start_time",
+           "expression": "`start_time`"
+          },
+          {
+           "name": "agent",
+           "expression": "`agent`"
+          },
+          {
+           "name": "user_email",
+           "expression": "`user_email`"
+          },
+          {
+           "name": "execution_status",
+           "expression": "`execution_status`"
+          },
+          {
+           "name": "duration_s",
+           "expression": "`duration_s`"
+          },
+          {
+           "name": "produced_rows",
+           "expression": "`produced_rows`"
+          },
+          {
+           "name": "statement_text",
+           "expression": "`statement_text`"
+          },
+          {
+           "name": "error_message",
+           "expression": "`error_message`"
+          },
+          {
+           "name": "workspace",
+           "expression": "`workspace`"
+          },
+          {
+           "name": "statement_id",
+           "expression": "`statement_id`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "start_time",
+          "displayName": "Start"
+         },
+         {
+          "fieldName": "agent",
+          "displayName": "Agent"
+         },
+         {
+          "fieldName": "user_email",
+          "displayName": "User"
+         },
+         {
+          "fieldName": "execution_status",
+          "displayName": "Status"
+         },
+         {
+          "fieldName": "duration_s",
+          "displayName": "Duration (s)"
+         },
+         {
+          "fieldName": "produced_rows",
+          "displayName": "Rows"
+         },
+         {
+          "fieldName": "statement_text",
+          "displayName": "SQL"
+         },
+         {
+          "fieldName": "error_message",
+          "displayName": "Error"
+         },
+         {
+          "fieldName": "workspace",
+          "displayName": "Workspace"
+         },
+         {
+          "fieldName": "statement_id",
+          "displayName": "Statement ID"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Generated SQL statements (90d)"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 54,
+      "width": 12,
+      "height": 8
+     }
+    }
+   ]
+  },
+  {
+   "name": "questions-traces",
+   "displayName": "Questions & Traces (AI Gateway Traces)",
+   "pageType": "PAGE_TYPE_CANVAS",
+   "layoutVersion": "GRID_V1",
+   "layout": [
+    {
+     "widget": {
+      "name": "text-39",
+      "multilineTextboxSpec": {
+       "lines": [
+        "# Questions & Traces (AI Gateway Traces)\n",
+        "\n",
+        "Every question and tool call captured by **Unity AI Gateway OpenTelemetry tracing**, with the full question text: **Genie One** turns, **Genie Code** runs, **Genie Agents** (questions routed via `ask_genie_space`, plus the SQL they ran), **AI model** calls through the gateway (Databricks-hosted and external providers), **coding agents** (Claude Code, Codex) and **MCP tool** calls. Covers workspaces that export gateway traces to the OTEL table. Tool results and model answers are not shown.\n",
+        "\n",
+        "Filter by type, surface, user, conversation or **trace ID** to follow a single request end to end."
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 0,
+      "width": 12,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "filter-40",
+      "queries": [
+       {
+        "name": "filter-40_ds_otel_questions",
+        "query": {
+         "datasetName": "ds_otel_questions",
+         "fields": [
+          {
+           "name": "type",
+           "expression": "`type`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-40_ds_otel_tools",
+        "query": {
+         "datasetName": "ds_otel_tools",
+         "fields": [
+          {
+           "name": "type",
+           "expression": "`type`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-40_ds_question_sql",
+        "query": {
+         "datasetName": "ds_question_sql",
+         "fields": [
+          {
+           "name": "type",
+           "expression": "`type`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-40_ds_type_daily",
+        "query": {
+         "datasetName": "ds_type_daily",
+         "fields": [
+          {
+           "name": "type",
+           "expression": "`type`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "filter-multi-select",
+       "encodings": {
+        "fields": [
+         {
+          "fieldName": "type",
+          "displayName": "Type",
+          "queryName": "filter-40_ds_otel_questions"
+         },
+         {
+          "fieldName": "type",
+          "displayName": "Type",
+          "queryName": "filter-40_ds_otel_tools"
+         },
+         {
+          "fieldName": "type",
+          "displayName": "Type",
+          "queryName": "filter-40_ds_question_sql"
+         },
+         {
+          "fieldName": "type",
+          "displayName": "Type",
+          "queryName": "filter-40_ds_type_daily"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Type"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 3,
+      "width": 3,
+      "height": 1
+     }
+    },
+    {
+     "widget": {
+      "name": "filter-41",
+      "queries": [
+       {
+        "name": "filter-41_ds_otel_questions",
+        "query": {
+         "datasetName": "ds_otel_questions",
+         "fields": [
+          {
+           "name": "surface",
+           "expression": "`surface`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-41_ds_otel_tools",
+        "query": {
+         "datasetName": "ds_otel_tools",
+         "fields": [
+          {
+           "name": "surface",
+           "expression": "`surface`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-41_ds_question_sql",
+        "query": {
+         "datasetName": "ds_question_sql",
+         "fields": [
+          {
+           "name": "surface",
+           "expression": "`surface`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "filter-multi-select",
+       "encodings": {
+        "fields": [
+         {
+          "fieldName": "surface",
+          "displayName": "Surface",
+          "queryName": "filter-41_ds_otel_questions"
+         },
+         {
+          "fieldName": "surface",
+          "displayName": "Surface",
+          "queryName": "filter-41_ds_otel_tools"
+         },
+         {
+          "fieldName": "surface",
+          "displayName": "Surface",
+          "queryName": "filter-41_ds_question_sql"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Surface"
+       }
+      }
+     },
+     "position": {
+      "x": 3,
+      "y": 3,
+      "width": 2,
+      "height": 1
+     }
+    },
+    {
+     "widget": {
+      "name": "filter-42",
+      "queries": [
+       {
+        "name": "filter-42_ds_otel_questions",
+        "query": {
+         "datasetName": "ds_otel_questions",
+         "fields": [
+          {
+           "name": "user_email",
+           "expression": "`user_email`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-42_ds_otel_tools",
+        "query": {
+         "datasetName": "ds_otel_tools",
+         "fields": [
+          {
+           "name": "user_email",
+           "expression": "`user_email`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-42_ds_question_sql",
+        "query": {
+         "datasetName": "ds_question_sql",
+         "fields": [
+          {
+           "name": "user_email",
+           "expression": "`user_email`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "filter-multi-select",
+       "encodings": {
+        "fields": [
+         {
+          "fieldName": "user_email",
+          "displayName": "User",
+          "queryName": "filter-42_ds_otel_questions"
+         },
+         {
+          "fieldName": "user_email",
+          "displayName": "User",
+          "queryName": "filter-42_ds_otel_tools"
+         },
+         {
+          "fieldName": "user_email",
+          "displayName": "User",
+          "queryName": "filter-42_ds_question_sql"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "User"
+       }
+      }
+     },
+     "position": {
+      "x": 5,
+      "y": 3,
+      "width": 2,
+      "height": 1
+     }
+    },
+    {
+     "widget": {
+      "name": "filter-43",
+      "queries": [
+       {
+        "name": "filter-43_ds_otel_questions",
+        "query": {
+         "datasetName": "ds_otel_questions",
+         "fields": [
+          {
+           "name": "conversation_id",
+           "expression": "`conversation_id`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-43_ds_otel_tools",
+        "query": {
+         "datasetName": "ds_otel_tools",
+         "fields": [
+          {
+           "name": "conversation_id",
+           "expression": "`conversation_id`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-43_ds_question_sql",
+        "query": {
+         "datasetName": "ds_question_sql",
+         "fields": [
+          {
+           "name": "conversation_id",
+           "expression": "`conversation_id`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "filter-multi-select",
+       "encodings": {
+        "fields": [
+         {
+          "fieldName": "conversation_id",
+          "displayName": "Conversation",
+          "queryName": "filter-43_ds_otel_questions"
+         },
+         {
+          "fieldName": "conversation_id",
+          "displayName": "Conversation",
+          "queryName": "filter-43_ds_otel_tools"
+         },
+         {
+          "fieldName": "conversation_id",
+          "displayName": "Conversation",
+          "queryName": "filter-43_ds_question_sql"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Conversation"
+       }
+      }
+     },
+     "position": {
+      "x": 7,
+      "y": 3,
+      "width": 2,
+      "height": 1
+     }
+    },
+    {
+     "widget": {
+      "name": "filter-44",
+      "queries": [
+       {
+        "name": "filter-44_ds_otel_questions",
+        "query": {
+         "datasetName": "ds_otel_questions",
+         "fields": [
+          {
+           "name": "trace_id",
+           "expression": "`trace_id`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-44_ds_otel_tools",
+        "query": {
+         "datasetName": "ds_otel_tools",
+         "fields": [
+          {
+           "name": "trace_id",
+           "expression": "`trace_id`"
+          }
+         ],
+         "disaggregated": false
+        }
+       },
+       {
+        "name": "filter-44_ds_question_sql",
+        "query": {
+         "datasetName": "ds_question_sql",
+         "fields": [
+          {
+           "name": "trace_id",
+           "expression": "`trace_id`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "filter-multi-select",
+       "encodings": {
+        "fields": [
+         {
+          "fieldName": "trace_id",
+          "displayName": "Trace ID",
+          "queryName": "filter-44_ds_otel_questions"
+         },
+         {
+          "fieldName": "trace_id",
+          "displayName": "Trace ID",
+          "queryName": "filter-44_ds_otel_tools"
+         },
+         {
+          "fieldName": "trace_id",
+          "displayName": "Trace ID",
+          "queryName": "filter-44_ds_question_sql"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Trace ID"
+       }
+      }
+     },
+     "position": {
+      "x": 9,
+      "y": 3,
+      "width": 3,
+      "height": 1
+     }
+    },
+    {
+     "widget": {
+      "name": "text-45",
+      "multilineTextboxSpec": {
+       "lines": [
+        "## By type (90d)\n",
+        "\n",
+        "Totals per type from systems of record for the traced workspaces: AI models, coding agents and MCP tools from `system.ai_gateway.usage` (cost = model DBUs at list price + external provider spend, split by tokens); Genie One / Genie Agents questions from `system.access.audit`; Genie cost from `system.billing.usage` (free-tier usage = $0). Genie does not report tokens. Tiles show the total across all types; pick one or more types in the **Type** filter to see their totals. User / conversation / trace filters apply to the trace tables below."
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 4,
+      "width": 12,
+      "height": 2
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-46",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_type_daily",
+         "fields": [
+          {
+           "name": "sum(requests)",
+           "expression": "SUM(`requests`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(requests)",
+         "displayName": "Requests",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Requests"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 6,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-47",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_type_daily",
+         "fields": [
+          {
+           "name": "sum(total_tokens)",
+           "expression": "SUM(`total_tokens`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(total_tokens)",
+         "displayName": "Tokens",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Tokens"
+       }
+      }
+     },
+     "position": {
+      "x": 3,
+      "y": 6,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-48",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_type_daily",
+         "fields": [
+          {
+           "name": "sum(cost_usd)",
+           "expression": "SUM(`cost_usd`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(cost_usd)",
+         "displayName": "Cost (USD, list)",
+         "format": {
+          "type": "number-currency",
+          "currencyCode": "USD",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 2
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Cost (USD, list)"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 6,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-49",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_type_daily",
+         "fields": [
+          {
+           "name": "sum(errors)",
+           "expression": "SUM(`errors`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(errors)",
+         "displayName": "Errors",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Errors"
+       }
+      }
+     },
+     "position": {
+      "x": 9,
+      "y": 6,
+      "width": 3,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-50",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_type_daily",
+         "fields": [
+          {
+           "name": "daily(date)",
+           "expression": "DATE_TRUNC(\"DAY\", `date`)"
+          },
+          {
+           "name": "sum(cost_usd)",
+           "expression": "SUM(`cost_usd`)"
+          },
+          {
+           "name": "type",
+           "expression": "`type`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "daily(date)",
+         "scale": {
+          "type": "temporal"
+         }
+        },
+        "y": {
+         "fieldName": "sum(cost_usd)",
+         "scale": {
+          "type": "quantitative"
+         }
+        },
+        "color": {
+         "fieldName": "type",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Cost per day by type (USD)"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 9,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-51",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_type_daily",
+         "fields": [
+          {
+           "name": "daily(date)",
+           "expression": "DATE_TRUNC(\"DAY\", `date`)"
+          },
+          {
+           "name": "sum(requests)",
+           "expression": "SUM(`requests`)"
+          },
+          {
+           "name": "type",
+           "expression": "`type`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "daily(date)",
+         "scale": {
+          "type": "temporal"
+         }
+        },
+        "y": {
+         "fieldName": "sum(requests)",
+         "scale": {
+          "type": "quantitative"
+         }
+        },
+        "color": {
+         "fieldName": "type",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Requests per day by type"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 9,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "text-52",
+      "multilineTextboxSpec": {
+       "lines": [
+        "## Traces\n"
+       ]
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 15,
+      "width": 12,
+      "height": 1
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-53",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_otel_questions",
+         "fields": [
+          {
+           "name": "count(trace_id)",
+           "expression": "COUNT(`trace_id`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "count(trace_id)",
+         "displayName": "Questions / prompts",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Questions / prompts"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 16,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-54",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_otel_questions",
+         "fields": [
+          {
+           "name": "countdistinct(user_email)",
+           "expression": "COUNT(DISTINCT `user_email`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "countdistinct(user_email)",
+         "displayName": "Users",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Users"
+       }
+      }
+     },
+     "position": {
+      "x": 2,
+      "y": 16,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-55",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_otel_questions",
+         "fields": [
+          {
+           "name": "sum(is_error)",
+           "expression": "SUM(`is_error`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(is_error)",
+         "displayName": "Failed requests",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Failed requests"
+       }
+      }
+     },
+     "position": {
+      "x": 4,
+      "y": 16,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-56",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_otel_tools",
+         "fields": [
+          {
+           "name": "count(trace_id)",
+           "expression": "COUNT(`trace_id`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "count(trace_id)",
+         "displayName": "Tool calls",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Tool calls"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 16,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-57",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_otel_tools",
+         "fields": [
+          {
+           "name": "sum(is_mcp)",
+           "expression": "SUM(`is_mcp`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(is_mcp)",
+         "displayName": "MCP calls",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "MCP calls"
+       }
+      }
+     },
+     "position": {
+      "x": 8,
+      "y": 16,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "kpi-58",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_otel_tools",
+         "fields": [
+          {
+           "name": "sum(is_sql)",
+           "expression": "SUM(`is_sql`)"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "counter",
+       "encodings": {
+        "value": {
+         "fieldName": "sum(is_sql)",
+         "displayName": "Genie SQL executions",
+         "format": {
+          "type": "number-plain",
+          "abbreviation": "compact",
+          "decimalPlaces": {
+           "type": "max",
+           "places": 1
+          }
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Genie SQL executions"
+       }
+      }
+     },
+     "position": {
+      "x": 10,
+      "y": 16,
+      "width": 2,
+      "height": 3
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-59",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_otel_questions",
+         "fields": [
+          {
+           "name": "daily(time)",
+           "expression": "DATE_TRUNC(\"DAY\", `time`)"
+          },
+          {
+           "name": "count(trace_id)",
+           "expression": "COUNT(`trace_id`)"
+          },
+          {
+           "name": "type",
+           "expression": "`type`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "daily(time)",
+         "scale": {
+          "type": "temporal"
+         }
+        },
+        "y": {
+         "fieldName": "count(trace_id)",
+         "scale": {
+          "type": "quantitative"
+         }
+        },
+        "color": {
+         "fieldName": "type",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Questions per day by type"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 19,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-60",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_otel_questions",
+         "fields": [
+          {
+           "name": "target",
+           "expression": "`target`"
+          },
+          {
+           "name": "count(trace_id)",
+           "expression": "COUNT(`trace_id`)"
+          },
+          {
+           "name": "outcome",
+           "expression": "`outcome`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "count(trace_id)",
+         "scale": {
+          "type": "quantitative"
+         }
+        },
+        "y": {
+         "fieldName": "target",
+         "scale": {
+          "type": "categorical"
+         }
+        },
+        "color": {
+         "fieldName": "outcome",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Requests by model / target"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 19,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "table-61",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_otel_questions",
+         "fields": [
+          {
+           "name": "time",
+           "expression": "`time`"
+          },
+          {
+           "name": "type",
+           "expression": "`type`"
+          },
+          {
+           "name": "surface",
+           "expression": "`surface`"
+          },
+          {
+           "name": "channel",
+           "expression": "`channel`"
+          },
+          {
+           "name": "target",
+           "expression": "`target`"
+          },
+          {
+           "name": "user_email",
+           "expression": "`user_email`"
+          },
+          {
+           "name": "question",
+           "expression": "`question`"
+          },
+          {
+           "name": "latency_s",
+           "expression": "`latency_s`"
+          },
+          {
+           "name": "input_tokens",
+           "expression": "`input_tokens`"
+          },
+          {
+           "name": "output_tokens",
+           "expression": "`output_tokens`"
+          },
+          {
+           "name": "est_cost_usd",
+           "expression": "`est_cost_usd`"
+          },
+          {
+           "name": "outcome",
+           "expression": "`outcome`"
+          },
+          {
+           "name": "http_status",
+           "expression": "`http_status`"
+          },
+          {
+           "name": "conversation_id",
+           "expression": "`conversation_id`"
+          },
+          {
+           "name": "trace_id",
+           "expression": "`trace_id`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "time",
+          "displayName": "Time"
+         },
+         {
+          "fieldName": "type",
+          "displayName": "Type"
+         },
+         {
+          "fieldName": "surface",
+          "displayName": "Surface"
+         },
+         {
+          "fieldName": "channel",
+          "displayName": "Channel"
+         },
+         {
+          "fieldName": "target",
+          "displayName": "Model / agent"
+         },
+         {
+          "fieldName": "user_email",
+          "displayName": "User"
+         },
+         {
+          "fieldName": "question",
+          "displayName": "Question / prompt"
+         },
+         {
+          "fieldName": "latency_s",
+          "displayName": "Latency (s)"
+         },
+         {
+          "fieldName": "input_tokens",
+          "displayName": "In tokens"
+         },
+         {
+          "fieldName": "output_tokens",
+          "displayName": "Out tokens"
+         },
+         {
+          "fieldName": "est_cost_usd",
+          "displayName": "Est. cost (USD)"
+         },
+         {
+          "fieldName": "outcome",
+          "displayName": "Outcome"
+         },
+         {
+          "fieldName": "http_status",
+          "displayName": "HTTP"
+         },
+         {
+          "fieldName": "conversation_id",
+          "displayName": "Conversation"
+         },
+         {
+          "fieldName": "trace_id",
+          "displayName": "Trace ID"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "All questions asked",
+        "showDescription": true,
+        "description": "Last user message per gateway request; coding-agent prompt per interaction; Genie One / Genie Code input per turn. Est. cost = the request's token share of that endpoint's daily cost."
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 25,
+      "width": 12,
+      "height": 9
+     }
+    },
+    {
+     "widget": {
+      "name": "table-62",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_question_sql",
+         "fields": [
+          {
+           "name": "asked_at",
+           "expression": "`asked_at`"
+          },
+          {
+           "name": "user_email",
+           "expression": "`user_email`"
+          },
+          {
+           "name": "question",
+           "expression": "`question`"
+          },
+          {
+           "name": "sql_step",
+           "expression": "`sql_step`"
+          },
+          {
+           "name": "sql_text",
+           "expression": "`sql_text`"
+          },
+          {
+           "name": "sql_source",
+           "expression": "`sql_source`"
+          },
+          {
+           "name": "routed_agent",
+           "expression": "`routed_agent`"
+          },
+          {
+           "name": "routed_question",
+           "expression": "`routed_question`"
+          },
+          {
+           "name": "sql_status",
+           "expression": "`sql_status`"
+          },
+          {
+           "name": "sql_duration_s",
+           "expression": "`sql_duration_s`"
+          },
+          {
+           "name": "sql_rows",
+           "expression": "`sql_rows`"
+          },
+          {
+           "name": "seconds_after_question",
+           "expression": "`seconds_after_question`"
+          },
+          {
+           "name": "conversation_id",
+           "expression": "`conversation_id`"
+          },
+          {
+           "name": "trace_id",
+           "expression": "`trace_id`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "asked_at",
+          "displayName": "Asked at"
+         },
+         {
+          "fieldName": "user_email",
+          "displayName": "User"
+         },
+         {
+          "fieldName": "question",
+          "displayName": "Question"
+         },
+         {
+          "fieldName": "sql_step",
+          "displayName": "SQL #"
+         },
+         {
+          "fieldName": "sql_text",
+          "displayName": "SQL query"
+         },
+         {
+          "fieldName": "sql_source",
+          "displayName": "Run by"
+         },
+         {
+          "fieldName": "routed_agent",
+          "displayName": "Genie Agent"
+         },
+         {
+          "fieldName": "routed_question",
+          "displayName": "Question sent to agent"
+         },
+         {
+          "fieldName": "sql_status",
+          "displayName": "SQL status"
+         },
+         {
+          "fieldName": "sql_duration_s",
+          "displayName": "SQL secs"
+         },
+         {
+          "fieldName": "sql_rows",
+          "displayName": "Rows"
+         },
+         {
+          "fieldName": "seconds_after_question",
+          "displayName": "Secs after question"
+         },
+         {
+          "fieldName": "conversation_id",
+          "displayName": "Conversation"
+         },
+         {
+          "fieldName": "trace_id",
+          "displayName": "Trace ID"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Questions \u2192 SQL (side by side)",
+        "showDescription": true,
+        "description": "One row per SQL statement, next to the question it answered. Genie One SQL is linked by trace; Genie Agent SQL is matched from query history (same agent + user, until the next question, max 10 min)."
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 34,
+      "width": 12,
+      "height": 10
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-63",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_otel_tools",
+         "fields": [
+          {
+           "name": "tool_name",
+           "expression": "`tool_name`"
+          },
+          {
+           "name": "count(trace_id)",
+           "expression": "COUNT(`trace_id`)"
+          },
+          {
+           "name": "type",
+           "expression": "`type`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "count(trace_id)",
+         "scale": {
+          "type": "quantitative"
+         }
+        },
+        "y": {
+         "fieldName": "tool_name",
+         "scale": {
+          "type": "categorical"
+         }
+        },
+        "color": {
+         "fieldName": "type",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Tool calls by tool"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 44,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "bar-64",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_otel_tools",
+         "fields": [
+          {
+           "name": "surface",
+           "expression": "`surface`"
+          },
+          {
+           "name": "count(trace_id)",
+           "expression": "COUNT(`trace_id`)"
+          },
+          {
+           "name": "tool_category",
+           "expression": "`tool_category`"
+          }
+         ],
+         "disaggregated": false
+        }
+       }
+      ],
+      "spec": {
+       "version": 3,
+       "widgetType": "bar",
+       "encodings": {
+        "x": {
+         "fieldName": "surface",
+         "scale": {
+          "type": "categorical"
+         }
+        },
+        "y": {
+         "fieldName": "count(trace_id)",
+         "scale": {
+          "type": "quantitative"
+         }
+        },
+        "color": {
+         "fieldName": "tool_category",
+         "scale": {
+          "type": "categorical"
+         }
+        }
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Tool calls by surface and category"
+       }
+      }
+     },
+     "position": {
+      "x": 6,
+      "y": 44,
+      "width": 6,
+      "height": 6
+     }
+    },
+    {
+     "widget": {
+      "name": "table-65",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_otel_tools",
+         "fields": [
+          {
+           "name": "time",
+           "expression": "`time`"
+          },
+          {
+           "name": "type",
+           "expression": "`type`"
+          },
+          {
+           "name": "surface",
+           "expression": "`surface`"
+          },
+          {
+           "name": "tool_category",
+           "expression": "`tool_category`"
+          },
+          {
+           "name": "tool_name",
+           "expression": "`tool_name`"
+          },
+          {
+           "name": "mcp_server",
+           "expression": "`mcp_server`"
+          },
+          {
+           "name": "user_email",
+           "expression": "`user_email`"
+          },
+          {
+           "name": "sql_text",
+           "expression": "`sql_text`"
+          },
+          {
+           "name": "arguments",
+           "expression": "`arguments`"
+          },
+          {
+           "name": "duration_s",
+           "expression": "`duration_s`"
+          },
+          {
+           "name": "outcome",
+           "expression": "`outcome`"
+          },
+          {
+           "name": "conversation_id",
+           "expression": "`conversation_id`"
+          },
+          {
+           "name": "trace_id",
+           "expression": "`trace_id`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "time",
+          "displayName": "Time"
+         },
+         {
+          "fieldName": "type",
+          "displayName": "Type"
+         },
+         {
+          "fieldName": "surface",
+          "displayName": "Surface"
+         },
+         {
+          "fieldName": "tool_category",
+          "displayName": "Category"
+         },
+         {
+          "fieldName": "tool_name",
+          "displayName": "Tool"
+         },
+         {
+          "fieldName": "mcp_server",
+          "displayName": "MCP server"
+         },
+         {
+          "fieldName": "user_email",
+          "displayName": "User"
+         },
+         {
+          "fieldName": "sql_text",
+          "displayName": "SQL"
+         },
+         {
+          "fieldName": "arguments",
+          "displayName": "Arguments"
+         },
+         {
+          "fieldName": "duration_s",
+          "displayName": "Duration (s)"
+         },
+         {
+          "fieldName": "outcome",
+          "displayName": "Outcome"
+         },
+         {
+          "fieldName": "conversation_id",
+          "displayName": "Conversation"
+         },
+         {
+          "fieldName": "trace_id",
+          "displayName": "Trace ID"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Tool calls: SQL queries, MCP calls, agent tools"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 50,
+      "width": 12,
+      "height": 8
+     }
+    },
+    {
+     "widget": {
+      "name": "table-66",
+      "queries": [
+       {
+        "name": "main_query",
+        "query": {
+         "datasetName": "ds_agent_sql",
+         "fields": [
+          {
+           "name": "start_time",
+           "expression": "`start_time`"
+          },
+          {
+           "name": "agent",
+           "expression": "`agent`"
+          },
+          {
+           "name": "workspace",
+           "expression": "`workspace`"
+          },
+          {
+           "name": "user_email",
+           "expression": "`user_email`"
+          },
+          {
+           "name": "execution_status",
+           "expression": "`execution_status`"
+          },
+          {
+           "name": "duration_s",
+           "expression": "`duration_s`"
+          },
+          {
+           "name": "statement_text",
+           "expression": "`statement_text`"
+          }
+         ],
+         "disaggregated": true
+        }
+       }
+      ],
+      "spec": {
+       "version": 2,
+       "widgetType": "table",
+       "encodings": {
+        "columns": [
+         {
+          "fieldName": "start_time",
+          "displayName": "Start"
+         },
+         {
+          "fieldName": "agent",
+          "displayName": "Agent"
+         },
+         {
+          "fieldName": "workspace",
+          "displayName": "Workspace"
+         },
+         {
+          "fieldName": "user_email",
+          "displayName": "User"
+         },
+         {
+          "fieldName": "execution_status",
+          "displayName": "Status"
+         },
+         {
+          "fieldName": "duration_s",
+          "displayName": "Duration (s)"
+         },
+         {
+          "fieldName": "statement_text",
+          "displayName": "SQL"
+         }
+        ]
+       },
+       "frame": {
+        "showTitle": true,
+        "title": "Genie Agent SQL from query history (account region, 90d)"
+       }
+      }
+     },
+     "position": {
+      "x": 0,
+      "y": 58,
+      "width": 12,
+      "height": 7
+     }
+    }
+   ]
+  }
+ ]
+}
